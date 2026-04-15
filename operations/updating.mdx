@@ -1,0 +1,100 @@
+---
+title: "Update and rebuild your NixOS system"
+description: "Apply configuration changes with nixos-rebuild, update flake inputs to get new package versions, and roll back to a previous generation if something goes wrong."
+---
+
+NixOS configurations are fully declarative: every change you make to a `.nix` file only takes effect once you rebuild the system. This flake pins all package versions through its inputs — `nixpkgs`, `nixpkgs-wayland`, and `nixos-hardware` — so your system is reproducible and you control exactly when upstream changes land. Updating is a two-step process: pull new input revisions with `nix flake update`, then activate the result with `nixos-rebuild switch`.
+
+## Apply a configuration change
+
+Use this workflow whenever you edit `configuration.nix` or any other file in the flake.
+
+<Steps>
+  <Step title="Edit your configuration">
+    Open `configuration.nix` (or another module) and make your changes. The flake root lives in the directory that contains `flake.nix`. All paths in `nixos-rebuild` commands below assume you run them from that directory.
+  </Step>
+  <Step title="Rebuild and activate">
+    Apply the new configuration and set it as the default boot entry:
+
+    ```bash
+    sudo nixos-rebuild switch --flake .#yedevsky
+    ```
+
+    The `--flake .#yedevsky` flag tells `nixos-rebuild` to read the flake in the current directory (`.`) and build the `nixosConfigurations.yedevsky` output. `yedevsky` is the hostname defined in `flake.nix`.
+  </Step>
+  <Step title="Verify the new generation">
+    Confirm the system is running the generation you just built:
+
+    ```bash
+    nixos-rebuild list-generations
+    ```
+
+    The current generation is marked with `(current)`. You can also check with:
+
+    ```bash
+    nix-env --list-generations --profile /nix/var/nix/profiles/system
+    ```
+  </Step>
+</Steps>
+
+<Tip>
+  Run `sudo nixos-rebuild test --flake .#yedevsky` before `switch` to activate the new configuration in the running session without changing the boot default. If anything looks wrong you can reboot to return to the previous generation automatically.
+</Tip>
+
+## Update flake inputs
+
+Flake inputs are pinned in `flake.lock`. To pull the latest commits from upstream, update the lock file, then rebuild.
+
+<CodeGroup>
+
+```bash Update all inputs
+nix flake update
+sudo nixos-rebuild switch --flake .#yedevsky
+```
+
+```bash Update a single input
+nix flake update nixpkgs
+sudo nixos-rebuild switch --flake .#yedevsky
+```
+
+</CodeGroup>
+
+The flake declares three inputs:
+
+| Input | Source |
+|---|---|
+| `nixpkgs` | `github:nixos/nixpkgs/nixos-unstable` |
+| `nixpkgs-wayland` | `github:nix-community/nixpkgs-wayland` |
+| `nixos-hardware` | `github:nixos/nixos-hardware/master` |
+
+After running `nix flake update`, commit the updated `flake.lock` to version control so the change is tracked.
+
+## Roll back to a previous generation
+
+If a rebuild produces a broken system you can roll back immediately, without rebooting.
+
+```bash
+sudo nixos-rebuild switch --rollback
+```
+
+This activates the previous generation and sets it as the boot default. If the system is unbootable, select an earlier generation from the **systemd-boot** menu at startup — each rebuild adds an entry to the boot loader.
+
+To list all available generations before rolling back:
+
+```bash
+nixos-rebuild list-generations
+```
+
+## Flakes support
+
+Flakes are already enabled in this configuration:
+
+```nix
+nix.settings.experimental-features = [ "nix-command" "flakes" ];
+```
+
+This line in `configuration.nix` means `nix flake update`, `nix flake check`, and the `--flake` flag on `nixos-rebuild` all work out of the box without any extra setup.
+
+<Note>
+  `system.stateVersion = "25.05"` in `configuration.nix` records the NixOS release that was active when this machine was first installed. Never change this value after installation. It does not control which packages you receive — it only preserves compatibility for stateful services and application data that may behave differently across NixOS releases.
+</Note>

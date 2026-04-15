@@ -1,0 +1,197 @@
+---
+title: "Packages and programs: what's installed on the system"
+description: "System packages, enabled programs (Sway, Steam, zsh, git), PipeWire audio, Flatpak, display manager, and the justinw user account in configuration.nix."
+---
+
+Software on this system is managed declaratively through two complementary mechanisms in `configuration.nix`: `environment.systemPackages` for standalone packages you want available to all users, and `programs.*` for NixOS program modules that wire up a program's services, configuration, and PATH entries together. Neither approach requires you to install packages imperatively — everything is reproduced on the next `nixos-rebuild switch`.
+
+<Tabs>
+  <Tab title="System packages">
+
+## System packages
+
+`environment.systemPackages` installs these packages into the system profile, making them available to every user:
+
+```nix configuration.nix
+environment.systemPackages = with pkgs; [
+  home-manager
+  wget
+  coreutils
+  alsa-utils
+  haskellPackages.sha256
+  pv
+  brightnessctl
+  lshw
+  usbutils
+  exfat
+  (pkgs.writeShellApplication {
+    name = "gsc";
+    text = ''
+      gamescope -W 3840 -H 2160 --prefer-vk-device 1002:1114 -- nvidia-offload "$@"
+    '';
+  })
+];
+```
+
+| Package                   | Purpose                                                                 |
+| ------------------------- | ----------------------------------------------------------------------- |
+| `home-manager`            | Manages per-user dotfiles and packages declaratively.                   |
+| `wget`                    | Non-interactive HTTP/FTP downloader.                                    |
+| `coreutils`               | GNU core utilities (`ls`, `cp`, `mv`, `cat`, etc.).                    |
+| `alsa-utils`              | ALSA command-line tools (`alsamixer`, `aplay`, `arecord`).              |
+| `haskellPackages.sha256`  | SHA-256 hashing utility from the Haskell package set.                   |
+| `pv`                      | Pipe viewer — monitors progress of data through a pipeline.             |
+| `brightnessctl`           | Controls screen and keyboard backlight brightness.                      |
+| `lshw`                    | Lists detailed hardware information.                                    |
+| `usbutils`                | USB device utilities (`lsusb`, `usbhid-dump`).                          |
+| `exfat`                   | exFAT filesystem utilities for SD cards and external drives.            |
+| `gsc` (custom)            | Gamescope + NVIDIA offload wrapper for 4K gaming. See [Hardware](/configuration/hardware#the-gsc-script). |
+
+  </Tab>
+  <Tab title="Enabled programs">
+
+## Enabled programs
+
+`programs.*` modules integrate deeply with the system — they can create services, set environment variables, install udev rules, and configure shell completions automatically.
+
+```nix configuration.nix
+programs = {
+  sway = {
+    enable = true;
+    wrapperFeatures.gtk = true;
+    extraOptions = [ "--unsupported-gpu" ];
+  };
+  vim    = { enable = true; defaultEditor = true; };
+  git    = { enable = true; };
+  tmux   = { enable = true; };
+  zsh    = { enable = true; };
+  bash   = { enable = true; };
+  steam  = { enable = true; };
+  gamescope = { enable = true; };
+};
+```
+
+| Program      | Notes                                                                                                         |
+| ------------ | ------------------------------------------------------------------------------------------------------------- |
+| `sway`       | Wayland compositor. `wrapperFeatures.gtk = true` enables GTK portal integration. `--unsupported-gpu` is required for the hybrid AMD+NVIDIA setup. |
+| `vim`        | Set as the system default editor (`$EDITOR`, `$VISUAL`).                                                      |
+| `git`        | Enables system-wide Git with shell integration.                                                               |
+| `tmux`       | Terminal multiplexer.                                                                                         |
+| `zsh`        | Z shell, also set as the login shell for the `justinw` user.                                                  |
+| `bash`       | Bash shell with NixOS-managed system configuration.                                                           |
+| `steam`      | Valve Steam client with required udev rules and runtime.                                                      |
+| `gamescope`  | Valve's micro-compositor for running games at custom resolutions.                                             |
+
+  </Tab>
+</Tabs>
+
+## Unfree packages
+
+By default, Nixpkgs refuses to build packages with non-free licenses. This configuration explicitly allows a small set of unfree packages required for NVIDIA and Steam:
+
+```nix configuration.nix
+nixpkgs.config.allowUnfreePredicate = pkg:
+  builtins.elem (lib.getName pkg) [
+    "nvidia-x11"
+    "nvidia-settings"
+    "steam"
+    "steam-unwrapped"
+  ];
+```
+
+Any package not in this list remains subject to the default free-software-only policy.
+
+## nixpkgs-wayland overlay
+
+The `nixpkgs-wayland` input is applied as an overlay so its up-to-date Wayland packages shadow the versions in `nixpkgs`:
+
+```nix configuration.nix
+nixpkgs.overlays = [
+  inputs.nixpkgs-wayland.overlay
+];
+```
+
+This ensures that compositors, protocol libraries, and Wayland utilities come from the community-maintained builds rather than potentially older versions in the unstable channel.
+
+## Display manager
+
+```nix configuration.nix
+services.displayManager.ly = {
+  enable = true;
+};
+```
+
+`ly` is a lightweight TUI display manager that handles user login and session selection at the console. It launches Sway when you select the Wayland session.
+
+## Audio: PipeWire
+
+PipeWire handles all audio on the system. It provides ALSA, PulseAudio, and WirePlumber compatibility in one stack:
+
+```nix configuration.nix
+security.rtkit.enable = true;
+services.pipewire = {
+  enable = true;
+  alsa = {
+    enable = true;
+    support32Bit = true;
+  };
+  pulse.enable = true;
+  wireplumber.enable = true;
+};
+```
+
+| Option              | Effect                                                                                      |
+| ------------------- | ------------------------------------------------------------------------------------------- |
+| `rtkit`             | Grants PipeWire real-time scheduling priority for low-latency audio.                        |
+| `alsa.enable`       | Exposes a PipeWire ALSA sink so native ALSA applications route through PipeWire.            |
+| `alsa.support32Bit` | Adds 32-bit ALSA library support, required for 32-bit games (including Steam titles).       |
+| `pulse.enable`      | Enables the PulseAudio compatibility socket so PulseAudio-native apps work without changes. |
+| `wireplumber`       | WirePlumber session manager handles device routing, policy, and Bluetooth audio.            |
+
+## Flatpak
+
+```nix configuration.nix
+services.flatpak.enable = true;
+```
+
+Flatpak allows you to install sandboxed applications outside of Nixpkgs. After enabling this option you can add remotes and install apps with `flatpak`:
+
+```bash
+flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+flatpak install flathub com.example.App
+```
+
+## GNOME Keyring
+
+```nix configuration.nix
+services.gnome.gnome-keyring.enable = true;
+```
+
+Starts the GNOME Keyring daemon, which stores secrets (SSH keys, GPG passphrases, application passwords) in an encrypted store unlocked at login. Applications that use libsecret or the Secret Service API will use this automatically.
+
+## User account
+
+```nix configuration.nix
+users.users.justinw = {
+  isNormalUser = true;
+  extraGroups = [ "wheel" "seat" "networkmanager" ];
+  shell = pkgs.zsh;
+};
+```
+
+| Setting           | Effect                                                                                     |
+| ----------------- | ------------------------------------------------------------------------------------------ |
+| `isNormalUser`    | Creates a standard unprivileged user with a home directory under `/home/justinw`.          |
+| `wheel`           | Grants `sudo` access.                                                                      |
+| `seat`            | Grants access to `seatd` for unprivileged Wayland session management.                     |
+| `networkmanager`  | Allows the user to manage network connections without `sudo`.                              |
+| `shell = pkgs.zsh` | Sets zsh as the default login shell.                                                      |
+
+## Input and location services
+
+```nix configuration.nix
+services.libinput.enable = true;
+services.geoclue2.enable = true;
+```
+
+`libinput` provides pointer and touchpad input handling for Wayland compositors including Sway. `geoclue2` is a location framework that supplies geographic position data to applications that request it (such as weather apps or automatic timezone tools) without exposing your exact coordinates directly.

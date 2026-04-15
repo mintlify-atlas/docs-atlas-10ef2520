@@ -1,0 +1,120 @@
+---
+title: "System overview: flake structure and inputs"
+description: "A Nix flake defining a NixOS system for host yedevsky, pulling from nixpkgs-unstable, nixpkgs-wayland, and nixos-hardware for a reproducible x86_64-linux build."
+---
+
+This flake is the single entry point for the entire NixOS configuration. It declares three external inputs, wires them together into one `nixosConfigurations` output, and passes shared context down to every module through `specialArgs`. The two primary config files — `flake.nix` and `configuration.nix` — work in tandem: the flake assembles the system and `configuration.nix` defines what runs on it, while `hardware-configuration.nix` and `disko.nix` handle the machine-specific details.
+
+## The flake
+
+```nix flake.nix
+{
+	description = "NixOS configuration";
+
+	inputs = {
+		nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
+		nixpkgs-wayland.url = "github:nix-community/nixpkgs-wayland";
+		nixos-hardware.url = "github:nixos/nixos-hardware/master";
+	};
+
+	outputs = { self, nixpkgs, nixpkgs-wayland, nixos-hardware } @ inputs:
+	let
+		system = "x86_64-linux";
+		hostName = "yedevsky";
+	in {
+		nixosConfigurations.${hostName} = nixpkgs.lib.nixosSystem {
+			inherit system;
+			modules = [
+				nixos-hardware.nixosModules.framework-16-amd-ai-300-series-nvidia
+				./configuration.nix
+			];
+			specialArgs = {
+				inherit hostName;
+				inherit inputs;
+			};
+		};
+	};
+}
+```
+
+## Inputs
+
+The flake pulls from three upstream sources, each pinned in `flake.lock` for reproducible builds.
+
+**`nixpkgs` (unstable)**
+Points to the `nixos-unstable` branch of the official Nixpkgs repository. Using the unstable channel gives you access to the latest package versions and NixOS module changes, which is important for cutting-edge hardware like the Framework 16 and recent NVIDIA drivers.
+
+**`nixpkgs-wayland`**
+A community overlay maintained at `nix-community/nixpkgs-wayland` that provides up-to-date builds of Wayland compositors, protocol libraries, and supporting tools. It is applied as an overlay in `configuration.nix` so that Wayland packages from this input shadow the versions in `nixpkgs`.
+
+**`nixos-hardware`**
+The official `nixos/nixos-hardware` repository contains opinionated, machine-specific NixOS modules. The `master` branch is tracked so that hardware fixes land as soon as they are merged upstream.
+
+## Output
+
+The flake produces a single output: `nixosConfigurations.yedevsky` for `x86_64-linux`. You rebuild or switch to this configuration with:
+
+```bash
+sudo nixos-rebuild switch --flake .#yedevsky
+```
+
+### nixos-hardware module
+
+The module `nixos-hardware.nixosModules.framework-16-amd-ai-300-series-nvidia` is loaded first in the modules list. It sets sensible defaults for the Framework Laptop 16 with the AMD AI 300-series SoC and a discrete NVIDIA GPU — including kernel parameters, firmware, and power management quirks — so you don't need to replicate those settings manually in `configuration.nix`.
+
+### `specialArgs`
+
+Two values are injected into every module's function argument via `specialArgs`:
+
+| Argument   | Value        | Purpose                                                                 |
+| ---------- | ------------ | ----------------------------------------------------------------------- |
+| `hostName` | `"yedevsky"` | Used directly in `networking.hostName` so the name is defined once.    |
+| `inputs`   | all inputs   | Gives any module access to the flake inputs, e.g. to apply the `nixpkgs-wayland` overlay. |
+
+## Config file roles
+
+| File                       | Role                                                                                     |
+| -------------------------- | ---------------------------------------------------------------------------------------- |
+| `flake.nix`                | Declares inputs, composes the system, passes `specialArgs`.                              |
+| `configuration.nix`        | System packages, programs, services, users, hardware settings, and environment variables. |
+| `hardware-configuration.nix` | Auto-generated file with kernel modules, file system mounts, and LUKS device references. |
+| `disko.nix`                | Declarative disk partitioning: GPT table, ESP, LUKS container, and btrfs subvolumes.    |
+
+## Boot loader and networking
+
+The boot loader is systemd-boot, which is installed to the EFI System Partition during `nixos-install`:
+
+```nix configuration.nix
+boot.loader.systemd-boot.enable = true;
+boot.loader.efi.canTouchEfiVariables = true;
+```
+
+Each `nixos-rebuild switch` adds an entry to the systemd-boot menu, making it easy to boot into a previous generation.
+
+Networking is managed by NetworkManager, accessible via `nmcli` or `nmtui`:
+
+```nix configuration.nix
+networking = {
+  hostName = "yedevsky";   # passed via specialArgs
+  networkmanager.enable = true;
+  firewall.checkReversePath = false;
+};
+
+time.timeZone = "America/Los_Angeles";
+```
+
+`firewall.checkReversePath = false` disables reverse path filtering in the firewall, which is required for certain VPN configurations and multi-homed network setups.
+
+## Explore the configuration
+
+<CardGroup cols={2}>
+  <Card title="Hardware configuration" icon="microchip" href="/configuration/hardware">
+    GPU setup, Bluetooth, kernel packages, and device-specific settings.
+  </Card>
+  <Card title="Disk layout" icon="hard-drive" href="/configuration/disk-layout">
+    LUKS-encrypted btrfs partitions configured with disko.
+  </Card>
+  <Card title="Packages and programs" icon="box" href="/configuration/packages-and-programs">
+    System packages, enabled programs, audio, and display manager.
+  </Card>
+</CardGroup>

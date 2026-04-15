@@ -1,0 +1,51 @@
+{
+  "projectType": "infrastructure",
+  "projectName": "nix-config",
+  "projectDescription": "A declarative NixOS system configuration for a Framework 16 laptop with AMD AI 300 series and NVIDIA GPU, featuring LUKS-encrypted btrfs storage, Sway compositor, and gaming support via Steam and Gamescope.",
+  "theme": "aspen",
+  "primaryColor": "#5277C3",
+  "lightColor": "#7B9FE8",
+  "darkColor": "#2E4A8E",
+  "navigation": {
+    "groups": [
+      {
+        "group": "Get Started",
+        "pages": ["introduction", "installation"]
+      },
+      {
+        "group": "Configuration",
+        "pages": [
+          "configuration/system-overview",
+          "configuration/hardware",
+          "configuration/disk-layout",
+          "configuration/packages-and-programs"
+        ]
+      },
+      {
+        "group": "Operations",
+        "pages": [
+          "operations/updating",
+          "operations/troubleshooting"
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Nix flakes with nixpkgs-unstable, nixpkgs-wayland, and nixos-hardware inputs",
+    "Framework 16 AMD AI 300 + NVIDIA hybrid GPU support via nixos-hardware module",
+    "LUKS-encrypted btrfs filesystem with subvolumes (root, home, swap) via disko",
+    "Sway Wayland compositor with Vulkan renderer and WLR DRM configuration",
+    "PipeWire audio stack with ALSA, PulseAudio compatibility, and WirePlumber",
+    "Steam and Gamescope gaming support with NVIDIA offload via custom gsc script",
+    "Bluetooth with experimental battery reporting and fast-connect",
+    "Automated installation script using disko for disk partitioning and nixos-install"
+  ],
+  "publicApiSurface": [
+    "nixosConfigurations.yedevsky (flake output)",
+    "install.sh (bootstrap installation script)",
+    "disko.nix (disk layout definition)",
+    "configuration.nix (system configuration)",
+    "hardware-configuration.nix (hardware-specific settings)",
+    "gsc (custom gamescope + nvidia-offload wrapper script)"
+  ]
+}

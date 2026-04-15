@@ -1,0 +1,168 @@
+---
+title: "Disk layout: LUKS-encrypted btrfs with disko"
+description: "GPT partition table with a 512MB ESP and a LUKS-encrypted btrfs volume containing root, home, and swap subvolumes, declared declaratively with disko."
+---
+
+`disko.nix` is a declarative disk partitioning configuration that works with the [disko](https://github.com/nix-community/disko) tool. Instead of partitioning the disk manually before installation, you pass this file to `disko` and it creates the entire partition layout — GPT table, EFI System Partition, LUKS container, btrfs filesystem, and subvolumes — in one step. The resulting device paths and UUIDs are then referenced in the auto-generated `hardware-configuration.nix`.
+
+<Warning>
+Running disko against `/dev/nvme0n1` **wipes the entire disk** with no recovery path. Back up any existing data before proceeding.
+</Warning>
+
+## Full disko configuration
+
+```nix disko.nix
+{
+	disko.devices = {
+		disk = {
+			my-disk = {
+				device = "/dev/nvme0n1";
+				type = "disk";
+				content = {
+					type = "gpt";
+					partitions = {
+						ESP = {
+							type = "EF00";
+							size = "512M";
+							content = {
+								type = "filesystem";
+								format = "vfat";
+								mountpoint = "/boot";
+								mountOptions = [ "umask=0077" ];
+							};
+						};
+
+						luks = {
+							size = "100%";
+							content = {
+								type = "luks";
+								name = "crypt";
+								settings.allowDiscards = true;
+								content = {
+									type = "btrfs";
+									extraArgs = [ "-f" ];
+									subvolumes = {
+										"root" = {
+											mountpoint = "/";
+											mountOptions = [
+												"compress=zstd"
+												"noatime"
+											];
+										};
+										"home" = {
+											mountpoint = "/home";
+											mountOptions = [
+												"compress=zstd"
+												"noatime"
+											];
+										};
+										"swap" = {
+											mountpoint = "/.swap";
+											swap.swapfile.size = "8G";
+										};
+									};
+								};
+							};
+						};
+					};
+				};
+			};
+		};
+	};
+}
+```
+
+## Partition layout
+
+The disk uses a GUID Partition Table (GPT) with two partitions.
+
+### EFI System Partition (ESP)
+
+| Property      | Value           |
+| ------------- | --------------- |
+| Type          | `EF00` (EFI System Partition) |
+| Size          | 512M            |
+| Filesystem    | vfat            |
+| Mount point   | `/boot`         |
+| Mount options | `umask=0077`    |
+
+The `umask=0077` option restricts access to the ESP to root only, preventing unprivileged users from reading or modifying bootloader files.
+
+`hardware-configuration.nix` references the ESP by UUID:
+
+```nix hardware-configuration.nix
+fileSystems."/boot" = {
+  device = "/dev/disk/by-uuid/BDFE-F86B";
+  fsType = "vfat";
+  options = [ "fmask=0077" "dmask=0077" ];
+};
+```
+
+### LUKS partition
+
+The second partition consumes the remaining 100% of the disk. It is wrapped in LUKS2 full-disk encryption under the device mapper name `crypt`.
+
+| Property        | Value          |
+| --------------- | -------------- |
+| Size            | 100% remainder |
+| Encryption      | LUKS2          |
+| Device mapper name | `crypt`    |
+| `allowDiscards` | `true`         |
+
+Enabling `allowDiscards` passes TRIM commands through the LUKS layer to the NVMe SSD, which helps maintain long-term write performance. This is a minor security trade-off (it leaks which sectors are in use) that is acceptable for most desktop workloads.
+
+`hardware-configuration.nix` records the LUKS device by UUID so the initrd knows which device to unlock at boot:
+
+```nix hardware-configuration.nix
+boot.initrd.luks.devices."crypt".device =
+  "/dev/disk/by-uuid/b2514cd5-ee36-43fa-af0e-cb18617ef4c5";
+```
+
+## btrfs subvolumes
+
+Inside the LUKS container sits a single btrfs filesystem with three subvolumes.
+
+### `root` — system root
+
+```
+mountpoint:    /
+mount options: compress=zstd, noatime
+```
+
+The `compress=zstd` option enables transparent Zstandard compression. It reduces disk writes and can improve read throughput on compressible data. `noatime` disables access-time updates on every file read, which reduces unnecessary write I/O.
+
+### `home` — user home directories
+
+```
+mountpoint:    /home
+mount options: compress=zstd, noatime
+```
+
+Keeping `/home` on a separate subvolume makes it straightforward to snapshot or restore user data independently of the system root.
+
+### `swap` — swapfile
+
+```
+mountpoint:    /.swap
+swapfile size: 8G
+```
+
+btrfs does not support swap files on compressed subvolumes. The `swap` subvolume is mounted at `/.swap` without compression so that the 8 GiB swapfile can be created and activated correctly by disko.
+
+<Note>
+The `swapDevices = [ ]` line in `hardware-configuration.nix` is intentional — disko manages the swapfile activation separately from the NixOS swap device list.
+</Note>
+
+## How the pieces connect
+
+<Steps>
+  <Step title="Run disko">
+    Execute disko with `disko.nix` before installation. It partitions `/dev/nvme0n1`, creates the LUKS container, formats btrfs, and creates the three subvolumes.
+  </Step>
+  <Step title="Generate hardware configuration">
+    After disko completes, `nixos-generate-config` detects the mounted filesystems and LUKS device and writes the UUIDs into `hardware-configuration.nix`.
+  </Step>
+  <Step title="Build and install">
+    Run `sudo nixos-install --flake .#yedevsky`. NixOS reads the LUKS UUID from `hardware-configuration.nix` to configure the initrd unlock prompt, then mounts each subvolume at its declared mountpoint.
+  </Step>
+</Steps>

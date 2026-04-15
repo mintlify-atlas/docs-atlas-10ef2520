@@ -1,0 +1,93 @@
+---
+title: "Install NixOS on a Framework 16 with nix-config"
+description: "install.sh uses disko to partition and format the disk, copies the configuration files to /mnt, and runs nixos-install to bootstrap NixOS from the flake."
+---
+
+The installation process takes you from a booted NixOS ISO to a fully configured Framework 16 system in a single script. `install.sh` orchestrates three things in sequence: it calls disko to destroy the existing disk layout and apply the partition scheme defined in `disko.nix`, copies the entire repository into `/mnt/etc/nixos`, and runs `nixos-install` to build the system closure from the `yedevsky` flake output. After reboot you set a password for the `justinw` user and the machine is ready.
+
+<Warning>
+  `install.sh` passes `--mode destroy,format,mount` to disko. This **permanently erases all data** on `/dev/nvme0n1` before creating new partitions. Verify you are targeting the correct disk before running the script.
+</Warning>
+
+## What disko configures
+
+`disko.nix` defines the full partition layout for `/dev/nvme0n1`:
+
+- A **512 MB FAT32 EFI System Partition** mounted at `/boot`
+- A **LUKS-encrypted partition** filling the remainder of the disk, named `crypt`, with TRIM/discard enabled
+- Inside the LUKS container, a **Btrfs volume** with three subvolumes:
+  - `root` → `/` (zstd compression, noatime)
+  - `home` → `/home` (zstd compression, noatime)
+  - `swap` → `/.swap` with an 8 GB swapfile
+
+## Installation steps
+
+<Steps>
+  <Step title="Boot the NixOS ISO">
+    Download the NixOS minimal or graphical ISO from [nixos.org](https://nixos.org/download) and write it to a USB drive. Boot the Framework 16 from that drive.
+
+    Confirm you have an active internet connection before proceeding — the installer fetches disko and the full system closure from the network.
+  </Step>
+
+  <Step title="Clone the repository">
+    Once you have a shell in the live environment, clone this repository:
+
+    ```bash
+    git clone https://github.com/justincweiler/nix-config.git
+    cd nix-config
+    ```
+  </Step>
+
+  <Step title="Run install.sh">
+    Execute the install script as a regular user (it calls `sudo` internally where needed):
+
+    ```bash filename="install.sh"
+    #!/usr/bin/env bash
+
+    sudo nix --experimental-features "nix-command flakes" run github:nix-community/disko/latest -- --mode destroy,format,mount ./disko.nix || exit
+    mkdir -p /mnt/etc
+    cp -r . /mnt/etc/nixos
+    cd /mnt/etc/nixos
+    nixos-generate-config --root /mnt
+    nixos-install --root /mnt --flake .#yedevsky || exit
+    ```
+
+    The script will:
+    1. Run disko to partition, format, and mount `/dev/nvme0n1`
+    2. Create `/mnt/etc` and copy the repository into `/mnt/etc/nixos`
+    3. Generate a hardware configuration with `nixos-generate-config`
+    4. Build and install the system with `nixos-install`
+  </Step>
+
+  <Step title="What nixos-install does">
+    The final command builds the `yedevsky` NixOS configuration declared in `flake.nix`:
+
+    ```bash
+    nixos-install --root /mnt --flake .#yedevsky
+    ```
+
+    This resolves the flake inputs (`nixpkgs-unstable`, `nixpkgs-wayland`, `nixos-hardware`), builds the full system closure including the Framework 16 AMD AI 300 Series hardware module, the Zen kernel, Sway, Pipewire, and all declared packages, then installs the bootloader (systemd-boot) to the EFI partition.
+
+    <Tip>
+      The build fetches a large number of packages from the Nix binary cache. A fast internet connection significantly reduces installation time.
+    </Tip>
+  </Step>
+
+  <Step title="Reboot and set the user password">
+    Once `nixos-install` completes, reboot into the new system:
+
+    ```bash
+    reboot
+    ```
+
+    <Note>
+      The `justinw` user account is created without a password. After your first login — or from a root shell — run `passwd` to set one:
+
+      ```bash
+      passwd justinw
+      ```
+
+      Without a password set, you will not be able to log in through the **ly** display manager.
+    </Note>
+  </Step>
+</Steps>

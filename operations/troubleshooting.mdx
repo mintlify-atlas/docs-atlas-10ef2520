@@ -1,0 +1,247 @@
+---
+title: "Troubleshooting common NixOS configuration issues"
+description: "Diagnose GPU detection, audio, Sway startup, Bluetooth, 8BitDo controller, and boot failures on this Framework 16 NixOS config using journalctl."
+---
+
+When something stops working, start by reading the output of the failed `nixos-rebuild switch` command and checking the system journal. Most activation failures print a clear error message. For runtime issues, `journalctl -b` gives you the full boot log and `journalctl -b -u <service>` lets you narrow down to a specific unit. The sections below cover the issues most likely to appear on this hardware — a Framework 16 with AMD iGPU, NVIDIA dGPU, PipeWire audio, Sway on Wayland, and Bluetooth peripherals.
+
+<Info>
+  Useful diagnostic commands to keep in mind:
+
+  ```bash
+  # Full boot log
+  journalctl -b
+
+  # Validate config without building
+  nixos-rebuild dry-build --flake .#yedevsky
+
+  # Check Nix store integrity
+  nix-store --verify
+  ```
+</Info>
+
+<AccordionGroup>
+  <Accordion title="Sway fails to start / blank screen">
+    Sway is configured to use `--unsupported-gpu` and relies on the AMD GPU for rendering. The environment variable `WLR_DRM_DEVICES=/dev/dri/card1` tells the wlroots compositor to use that specific DRM node. If `card1` does not map to the AMD GPU on your system, Sway will either fail to start or produce a blank screen.
+
+    Check the display manager log:
+
+    ```bash
+    journalctl -b --unit=ly.service
+    ```
+
+    Verify which card node belongs to the AMD GPU:
+
+    ```bash
+    ls -la /dev/dri/
+    cat /sys/class/drm/card1/device/vendor
+    # AMD vendor ID is 0x1002
+    ```
+
+    If `card1` is not the AMD GPU, update `WLR_DRM_DEVICES` in `configuration.nix` to the correct node:
+
+    ```nix
+    environment.variables = {
+      WLR_DRM_DEVICES = "/dev/dri/card1";
+      WLR_RENDERER = "vulkan";
+    };
+    ```
+
+    Then rebuild:
+
+    ```bash
+    sudo nixos-rebuild switch --flake .#yedevsky
+    ```
+  </Accordion>
+
+  <Accordion title="NVIDIA GPU not detected">
+    The NVIDIA dGPU is configured for PRIME offloading. The bus IDs in `configuration.nix` must exactly match what `lspci` reports. If they do not match, the NVIDIA driver fails to bind and GPU-intensive applications routed through `nvidia-offload` will not work.
+
+    Verify the PCI addresses:
+
+    ```bash
+    lspci | grep -i nvidia
+    lspci | grep -i amd
+    ```
+
+    The expected addresses in this config are:
+
+    ```nix
+    hardware.nvidia.prime = {
+      nvidiaBusId = "PCI:193:0:0";
+      amdgpuBusId = "PCI:194:0:0";
+    };
+    ```
+
+    `lspci` reports addresses in hexadecimal (e.g., `c1:00.0`), while NixOS uses decimal. Convert with: `0xc1 = 193`, `0xc2 = 194`. If your output differs, update both bus IDs in `configuration.nix` and rebuild.
+
+    To run a GPU-intensive application on the NVIDIA GPU, use the `gsc` wrapper defined in the config:
+
+    ```bash
+    gsc <application>
+    ```
+
+    This invokes `gamescope` with `--prefer-vk-device 1002:1114` (the AMD GPU for display) and routes the application through `nvidia-offload`.
+  </Accordion>
+
+  <Accordion title="No audio / PipeWire issues">
+    Audio is handled by PipeWire with WirePlumber as the session manager. ALSA and PulseAudio compatibility layers are both enabled.
+
+    Check whether the PipeWire service is running:
+
+    ```bash
+    systemctl --user status pipewire
+    systemctl --user status wireplumber
+    ```
+
+    Check the active audio sink and source:
+
+    ```bash
+    pactl info
+    ```
+
+    Inspect the full WirePlumber device graph:
+
+    ```bash
+    wpctl status
+    ```
+
+    If PipeWire is not running, start it manually for the session:
+
+    ```bash
+    systemctl --user start pipewire pipewire-pulse wireplumber
+    ```
+
+    Check ALSA device detection:
+
+    ```bash
+    aplay -l
+    ```
+
+    If devices are missing, check `journalctl -b` for firmware load failures related to the audio codec.
+  </Accordion>
+
+  <Accordion title="Bluetooth device not connecting">
+    Bluetooth is configured with `AutoEnable = true`, `FastConnectable = true`, and battery reporting enabled via `Experimental = true`. The controller should power on automatically at boot.
+
+    Check the BlueZ service status:
+
+    ```bash
+    systemctl status bluetooth
+    ```
+
+    Verify the adapter is powered:
+
+    ```bash
+    bluetoothctl show
+    ```
+
+    If `Powered: no`, enable it manually and check whether the config applied:
+
+    ```bash
+    bluetoothctl power on
+    ```
+
+    To pair and connect a device interactively:
+
+    ```bash
+    bluetoothctl
+    # Inside the interactive session:
+    scan on
+    pair <MAC>
+    connect <MAC>
+    trust <MAC>
+    ```
+
+    If the adapter disappears after suspend, check `journalctl -b` for errors from the `bluetooth` unit and verify that `rfkill` has not soft-blocked the device:
+
+    ```bash
+    rfkill list
+    ```
+  </Accordion>
+
+  <Accordion title="8BitDo controller not recognized">
+    The udev rules in `configuration.nix` grant access to the 8BitDo controller by matching vendor ID `2dc8` and product ID `6012`. These rules apply to both the 2.4 GHz dongle (matched by `idProduct`/`idVendor`) and the Bluetooth mode (matched by the kernel device path `*2DC8:6012*`).
+
+    Confirm the device is detected by the kernel:
+
+    ```bash
+    lsusb
+    # Look for: ID 2dc8:6012
+    ```
+
+    Verify the udev rules were applied to the device node:
+
+    ```bash
+    udevadm info --query=all --name=/dev/hidraw0
+    ```
+
+    Replace `hidraw0` with the correct node. The output should include `TAGS=uaccess`.
+
+    If the rules are not applied, trigger a udev reload without rebooting:
+
+    ```bash
+    sudo udevadm control --reload-rules
+    sudo udevadm trigger
+    ```
+
+    Then reconnect the controller.
+  </Accordion>
+
+  <Accordion title="Boot fails after rebuild">
+    If a rebuild produces a system that fails to boot, the previous generation is still available in the **systemd-boot** menu. At startup, press any key to open the menu and select an earlier entry.
+
+    Once booted into a working generation, roll back:
+
+    ```bash
+    sudo nixos-rebuild switch --rollback
+    ```
+
+    This sets the previous generation as the default boot entry. To identify what changed in the failing generation, compare the two generations:
+
+    ```bash
+    nixos-rebuild list-generations
+    ```
+
+    If the boot partition is full (which can block new generations from being written), clean up old entries:
+
+    ```bash
+    sudo nix-collect-garbage --delete-older-than 7d
+    sudo nixos-rebuild boot --flake .#yedevsky
+    ```
+  </Accordion>
+
+  <Accordion title="Nix flake errors">
+    Flake support requires `nix-command` and `flakes` in `nix.settings.experimental-features`, which is already set in this config:
+
+    ```nix
+    nix.settings.experimental-features = [ "nix-command" "flakes" ];
+    ```
+
+    If you see `error: experimental Nix feature 'flakes' is disabled`, the running Nix process is using a different config. Pass the flag directly:
+
+    ```bash
+    nix --extra-experimental-features "nix-command flakes" flake check
+    ```
+
+    To validate the flake outputs before rebuilding:
+
+    ```bash
+    nix flake check
+    ```
+
+    If the build fails due to corrupted or incomplete store paths, verify and repair the store:
+
+    ```bash
+    nix-store --verify --check-contents
+    ```
+
+    To free disk space and remove unreachable store paths:
+
+    ```bash
+    nix-collect-garbage --delete-old
+    ```
+
+    Use `--delete-older-than 7d` to keep the last week of generations while still reclaiming space.
+  </Accordion>
+</AccordionGroup>

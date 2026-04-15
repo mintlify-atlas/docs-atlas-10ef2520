@@ -1,0 +1,156 @@
+---
+title: "Hardware configuration: GPU, Bluetooth, and kernel"
+description: "NVIDIA prime hybrid GPU setup, Bluetooth settings, Zen kernel, and hardware-specific modules for the Framework 16 with AMD AI 300 and discrete NVIDIA."
+---
+
+The host `yedevsky` runs on a Framework Laptop 16 with an AMD AI 300-series integrated GPU and a discrete NVIDIA GPU. This hybrid setup requires explicit PCI bus ID configuration so the system knows which GPU handles display output and which handles accelerated compute offload. The sections below document every hardware-related option set in `configuration.nix` and `hardware-configuration.nix`.
+
+## NVIDIA prime hybrid GPU
+
+The `hardware.nvidia.prime` block identifies each GPU by its PCI bus address. The AMD iGPU drives the display by default; the NVIDIA dGPU is used on demand via `nvidia-offload`.
+
+```nix configuration.nix
+hardware.nvidia = {
+  prime = {
+    nvidiaBusId = "PCI:193:0:0";
+    amdgpuBusId = "PCI:194:0:0";
+  };
+};
+```
+
+<Note>
+Bus IDs are machine-specific. You can find yours by running `lspci | grep -E "VGA|3D"` and converting the hexadecimal domain/bus/slot values to decimal with colons.
+</Note>
+
+### WLR environment variables
+
+Two environment variables direct the Wayland renderer (wlroots) to the correct DRM device and rendering backend:
+
+```nix configuration.nix
+environment.variables = {
+  WLR_DRM_DEVICES = "/dev/dri/card1";
+  WLR_RENDERER = "vulkan";
+};
+```
+
+`WLR_DRM_DEVICES=/dev/dri/card1` tells Sway/wlroots to use the AMD GPU for scanout. `WLR_RENDERER=vulkan` switches from the default OpenGL renderer to Vulkan, which performs better on modern AMD hardware.
+
+### The `gsc` script
+
+`gsc` is a small shell wrapper that launches Gamescope at 4K resolution and routes the application through `nvidia-offload` so it runs on the discrete NVIDIA GPU. It is defined inline as a `writeShellApplication` derivation and added to `environment.systemPackages`:
+
+```nix configuration.nix
+(pkgs.writeShellApplication {
+  name = "gsc";
+  text = ''
+    gamescope -W 3840 -H 2160 --prefer-vk-device 1002:1114 -- nvidia-offload "$@"
+  '';
+})
+```
+
+The `--prefer-vk-device 1002:1114` flag tells Gamescope to prefer the AMD GPU (vendor `1002`, device `1114`) for its own Vulkan rendering while the application itself executes on the NVIDIA GPU via `nvidia-offload`. Pass any game or binary as an argument:
+
+```bash
+gsc ./game-binary
+# or with Steam launch options:
+gsc %command%
+```
+
+## Kernel
+
+### Kernel packages
+
+```nix configuration.nix
+boot.kernelPackages = pkgs.linuxPackages_zen;
+```
+
+The Zen kernel is a patchset tuned for desktop responsiveness. It applies scheduling and latency improvements that benefit gaming and interactive workloads compared to the generic LTS kernel.
+
+### initrd kernel modules
+
+These modules are loaded during the initial ramdisk stage so that storage and USB devices are available before the root filesystem is mounted:
+
+```nix hardware-configuration.nix
+boot.initrd.availableKernelModules = [
+  "nvme"
+  "xhci_pci"
+  "thunderbolt"
+  "usbhid"
+  "usb_storage"
+  "sd_mod"
+];
+```
+
+| Module       | Purpose                                           |
+| ------------ | ------------------------------------------------- |
+| `nvme`       | NVMe SSD controller                               |
+| `xhci_pci`   | USB 3.x host controller                           |
+| `thunderbolt` | Thunderbolt/USB4 controller                       |
+| `usbhid`     | USB human-interface devices (keyboard, mouse)     |
+| `usb_storage` | USB mass storage (flash drives, external drives) |
+| `sd_mod`     | SD card and SCSI disk support                     |
+
+The `kvm-amd` kernel module is loaded after boot for AMD hardware virtualisation support:
+
+```nix hardware-configuration.nix
+boot.kernelModules = [ "kvm-amd" ];
+```
+
+## Bluetooth
+
+Bluetooth is enabled at boot with three settings that improve the experience for wireless peripherals:
+
+```nix configuration.nix
+hardware.bluetooth = {
+  enable = true;
+  powerOnBoot = true;
+  settings = {
+    General = {
+      Experimental = true;
+      FastConnectable = true;
+    };
+    Policy = {
+      AutoEnable = true;
+    };
+  };
+};
+```
+
+| Setting           | Effect                                                                                  |
+| ----------------- | --------------------------------------------------------------------------------------- |
+| `Experimental`    | Enables experimental BlueZ features, including battery level reporting on supported adapters. |
+| `FastConnectable` | Allows paired devices to reconnect faster at the cost of slightly higher idle power draw. |
+| `AutoEnable`      | Automatically powers on all Bluetooth controllers at boot and when plugged in later.    |
+
+## Framework-specific hardware
+
+```nix configuration.nix
+hardware.inputmodule.enable = true;
+```
+
+This enables support for the Framework Input Module — the keyboard and touchpad assembly — via the `inputmodule` NixOS option. It ensures correct firmware communication with Framework's hot-swappable input hardware.
+
+```nix configuration.nix
+hardware.steam-hardware.enable = true;
+```
+
+This installs udev rules for Valve hardware (Steam Controller, Steam Deck, Index headset and controllers) so they are accessible without root permissions.
+
+## udev rules for 8BitDo controller
+
+Two udev rules grant user-space access to the 8BitDo controller over both its 2.4 GHz USB dongle and its Bluetooth HID interface:
+
+```nix configuration.nix
+services.udev.extraRules = ''
+  # 2.4GHz/Dongle
+  KERNEL=="hidraw*", ATTRS{idProduct}=="6012", ATTRS{idVendor}=="2dc8", MODE="0660", TAG+="uaccess"
+  # Bluetooth
+  KERNEL=="hidraw*", KERNELS=="*2DC8:6012*", MODE="0660", TAG+="uaccess"
+'';
+```
+
+The vendor ID `2dc8` and product ID `6012` identify the 8BitDo device. `TAG+="uaccess"` grants the currently logged-in seat user read/write access without requiring membership in a specific group.
+
+<Info>
+If you use a different 8BitDo model, replace `6012` with the product ID reported by `lsusb` or `udevadm info`.
+</Info>

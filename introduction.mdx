@@ -1,0 +1,42 @@
+---
+title: "nix-config: Declarative NixOS for Framework 16"
+description: "A fully declarative NixOS system configuration for the Framework 16 laptop with AMD AI 300 series and NVIDIA hybrid GPU, managed as a Nix flake."
+---
+
+This repository contains a complete, reproducible NixOS configuration for a Framework 16 laptop running an AMD AI 300 series CPU with a discrete NVIDIA GPU. The entire system — from disk partitioning to installed packages to hardware tuning — is declared in version-controlled Nix files and applied with a single command.
+
+<CardGroup cols={2}>
+  <Card title="Installation" icon="rocket" href="/installation">
+    Bootstrap a fresh NixOS install on your Framework 16 using the automated install script
+  </Card>
+  <Card title="System overview" icon="server" href="/configuration/system-overview">
+    Understand the flake structure, inputs, and how all configuration files relate
+  </Card>
+  <Card title="Disk layout" icon="hard-drive" href="/configuration/disk-layout">
+    LUKS-encrypted btrfs partitioning with root, home, and swap subvolumes via disko
+  </Card>
+  <Card title="Packages & programs" icon="box" href="/configuration/packages-and-programs">
+    All installed packages, enabled programs, Sway WM, audio, gaming, and shell setup
+  </Card>
+</CardGroup>
+
+## What's in this config
+
+This configuration targets the **Framework 16** with AMD AI 300 series + NVIDIA hybrid GPU. Key highlights:
+
+- **Nix flakes** — pinned inputs for `nixpkgs-unstable`, `nixpkgs-wayland`, and `nixos-hardware`
+- **nixos-hardware** — Framework 16 AMD AI 300 / NVIDIA hardware module applied out of the box
+- **disko** — declarative disk partitioning: GPT, 512 MB ESP, LUKS-encrypted btrfs with subvolumes
+- **Sway** — Wayland compositor configured with Vulkan renderer and AMD DRM device targeting
+- **PipeWire** — full audio stack with ALSA, PulseAudio compat, and WirePlumber session manager
+- **Steam + Gamescope** — gaming support with NVIDIA offload via the custom `gsc` wrapper
+- **Bluetooth** — experimental battery reporting, fast-connect, and auto-enable on boot
+
+<CardGroup cols={2}>
+  <Card title="Hardware setup" icon="microchip" href="/configuration/hardware">
+    NVIDIA prime configuration, Bluetooth, input modules, and kernel settings
+  </Card>
+  <Card title="Updating the system" icon="arrow-up-circle" href="/operations/updating">
+    Rebuild after config changes and update flake inputs to get new package versions
+  </Card>
+</CardGroup>
